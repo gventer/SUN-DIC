@@ -417,6 +417,24 @@ def getStrains(resultsFile, imgPair, dilation=0, smoothWindow=9, smoothOrder=2):
 
 
 # --------------------------------------------------------------------------------------------
+def plotAkazePoints(resultsFile, imgPair):
+    inFile = dataFile.DataFile.openReader(resultsFile)
+    _, _, setDict = inFile.readHeading()
+    settings = sdset.Settings.fromMsgPackDict(setDict)
+    inFile.close()
+
+    imgSet = sdic._getImageList_(settings.ImageFolder)
+    refIdx = (settings.DatumImage if settings.isAbsoluteStrategy()
+              else settings.DatumImage + imgPair * settings.Increment)
+    img = sdic.readImage(imgSet[refIdx], normalize8Bit=True)
+
+    pts = np.load(f"{resultsFile}.akaze_{imgPair}.npy")
+    fig, ax = plt.subplots()
+    ax.imshow(img, cmap="gray")
+    ax.scatter(pts[:, 0], pts[:, 1], s=20, c="r", marker="+")
+    return fig
+
+# --------------------------------------------------------------------------------------------
 def plotDispContour(
     resultsFile,
     imgPair,

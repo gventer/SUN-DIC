@@ -506,6 +506,7 @@ class ResultsUIContour(QWidget):
     DISP_INDEX = 0
     STRAIN_INDEX = 1
     CORELLATION_INDEX = 2
+    AKAZE_INDEX = 3
 
     # ------------------------------------------------------------------------------
     # Function to initialize the UI
@@ -519,7 +520,7 @@ class ResultsUIContour(QWidget):
 
         # Add the results selector combo box
         self.resultsSelector = QComboBox(self)
-        boxItems = ["Displacement", "Strain", "Correlation"]
+        boxItems = ["Displacement", "Strain", "Correlation", "AKAZE Points"]
         for item in boxItems:
             self.resultsSelector.addItem(item)
         self.resultsSelector.setCurrentIndex(self.resultsType)
@@ -652,7 +653,10 @@ boundaries in the ROI (eg holes) where the results may be unreliable.""")
         elif int(self.resultsSelector.currentIndex()) == self.STRAIN_INDEX:
             for index, e in enumerate(sdpp.StrainComp):
                 self.compIn.addItem(f"{e.display_name}")
-        elif int(self.resultsSelector.currentIndex()) == self.CORELLATION_INDEX:
+        elif int(self.resultsSelector.currentIndex()) in (
+            self.CORELLATION_INDEX,
+            self.AKAZE_INDEX,
+        ):
             self.compLab.setEnabled(False)
             self.compIn.setEnabled(False)
             self.smoothWinLab.setEnabled(False)
@@ -737,6 +741,14 @@ boundaries in the ROI (eg holes) where the results may be unreliable.""")
                     showPlot=False,
                     fileName="",
                     return_fig=True,
+                )
+                showGraph(self, figure, self.verticalLayout)
+
+            # Plotting the AKAZE starting points on the reference image
+            elif self.resultsSelector.currentIndex() == self.AKAZE_INDEX:
+                figure = sdpp.plotAkazePoints(
+                    self.parent.parent.savePath,
+                    imgPair=imgPair,
                 )
                 showGraph(self, figure, self.verticalLayout)
 

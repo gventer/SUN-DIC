@@ -290,6 +290,8 @@ def _temporalMatch_(
                     subSetPnts,
                     activeSubsets,
                     imgSet,
+                    resultsFile,
+                    imgPairIdx,
                     img,
                     guiThread=guiThread,
                 )
@@ -788,9 +790,8 @@ def _relativeCoords_(subSetSize, cache):
 
     return result
 
-
 # --------------------------------------------------------------------------------------------
-def _icOptimization_(settings, subSetPnts, activeSubsets, imgSet, img, guiThread=None):
+def _icOptimization_(settings, subSetPnts, activeSubsets, imgSet, resultsFile, imgPairIdx, img, guiThread=None):
     """
     Perform IC (inverse compositional update) optimization for image correlation.  Currently
     two optimization algorithms are supported - IC-GN (Gauss Newton) or
@@ -887,7 +888,7 @@ def _icOptimization_(settings, subSetPnts, activeSubsets, imgSet, img, guiThread
         nBGCutOff = nBGCutOff / FMax
 
     # Get the starting point for the optimization
-    nextPnt, subSetPnts = _getStartingPnt_(
+    nextPnt, subSetPnts, akazePnts = _getStartingPnt_(
         subSetPnts,
         activeSubsets,
         nGPPoints,
@@ -896,8 +897,12 @@ def _icOptimization_(settings, subSetPnts, activeSubsets, imgSet, img, guiThread
         GInter,
         nBGCutOff,
         _relativeCoords_cache,
+        seedArea = settings.SeedArea
     )
 
+    if resultsFile is not None:
+        np.save(f"{resultsFile}.akaze_{imgPairIdx}.npy", akazePnts)
+        
     # Boolean array to indicate which points have been analyzed - initially all are false
     analyze = np.zeros_like(subSetPnts[:, :, CompID.XCoordID], dtype=bool)
 
@@ -1455,7 +1460,7 @@ def _getNextPnt_(
 
 # --------------------------------------------------------------------------------------------
 def _getStartingPnt_(
-    subSetPnts, activeSubsets, nGQPoints, F, G, GInter, nBGCutOff, relativeCoords_cache
+    subSetPnts, activeSubsets, nGQPoints, F, G, GInter, nBGCutOff, relativeCoords_cache, seedArea=None
 ):
     """
     Get the starting point for the optimization algorithm.  This is done by detecting
@@ -1477,6 +1482,9 @@ def _getStartingPnt_(
         - nBGCutOff (int): The cutoff value to detect all black backgrounds.
         - relativeCoords_cache (dict): Cache dictionary for relative coordinates to
             avoid redundant calculations.
+        - seedArea (list or None): [x, y, width, height] in image coordinates.
+            If provided, only subset centers within this area are considered for
+            Gauss point selection.
 
     Returns:
         - (iRow, iCol): The index of the best starting point.
@@ -1487,16 +1495,76 @@ def _getStartingPnt_(
     if not np.any(activeSubsets):
         raise ValueError("The specified ROI mask excludes all subset centers.")
 
+    #print('sundic py get starting point, seedArea parameter:', seedArea)
+    
+    allX = subSetPnts[:, :, CompID.XCoordID]
+    allY = subSetPnts[:, :, CompID.YCoordID]
+
+    combinedActive = True
+    # Creating a mask for extracting subsets inside the seed area
+    if seedArea is not None:
+        sx, sy, sw, sh = seedArea 
+
+        mean_dx = np.nanmean(subSetPnts[:, :, CompID.XDispID])
+        mean_dy = np.nanmean(subSetPnts[:, :, CompID.YDispID])
+
+        sx_shifted = sx + mean_dx
+        sy_shifted = sy + mean_dy
+        print(f"Original seedArea: {sx, sy}, Shifted by: ({mean_dx:.2f}, {mean_dy:.2f})")
+        print(f"Updated seedArea: {sx_shifted, sy_shifted}, Size: {sw, sh}")
+
+        inSeedArea = (allX >= sx_shifted) & (allX <= sx_shifted + sw) & \
+                     (allY >= sy_shifted) & (allY <= sy_shifted + sh)
+                     
+        combinedActive = activeSubsets & inSeedArea
+    else:
+        combinedActive = activeSubsets
+
+
+    #print('COMBINED ACTIVE',combinedActive)
+    #print('ACTIVE SUBSETS',activeSubsets)
+
+    # Check that there are points in the area
+    if not np.any(combinedActive):
+        activeRows, activeCols = np.where(activeSubsets)
+        if len(activeRows) > 0:
+            return (activeRows[0], activeCols[0]), subSetPnts
+        else:
+            raise ValueError("No active subsets found in the specified seed area.")
+
+    active_rows, active_cols = np.where(combinedActive) #rows and cols where combinedActive is True
+    min_row, max_row = active_rows.min(), active_rows.max()
+    min_col, max_col = active_cols.min(), active_cols.max()
+
+    # 3. Вычисляем, сколько строк и столбцов (в индексах) занимает эта область
+    nRow = max_row - min_row + 1
+    nCol = max_col - min_col + 1
+
     # Get the Gauss points
+    # We use these points later in the AKAZE algorithm
     gqPnts, _ = np.polynomial.legendre.leggauss(nGQPoints)
 
     # Scale the points to the desired ranges in terms of the rows and cols
     # int the subSetPnts matrix
-    nRow, nCol = subSetPnts.shape[:2]
+    #nRow, nCol = subSetPnts.shape[:2]
+
     xPnts = np.round((nCol / 2 - 1) * (1 + gqPnts)).astype(int)
     yPnts = np.round((nRow / 2 - 1) * (1 + gqPnts)).astype(int)
     xPnts = np.clip(xPnts, 0, max(0, nCol - 1))
     yPnts = np.clip(yPnts, 0, max(0, nRow - 1))
+
+    xx, yy = np.meshgrid(min_col + xPnts, min_row + yPnts)
+    xPnts_final = xx.flatten()
+    yPnts_final = yy.flatten()
+
+    #valid_mask = combinedActive[yPnts_all, xPnts_all]
+    #xPnts_final = xPnts_all[valid_mask]
+    #yPnts_final = yPnts_all[valid_mask]
+    
+    
+    
+    xPnts = xPnts_final
+    yPnts = yPnts_final
 
     # Extract the points to use in the Akaze detect
     # Do broadcasting to get all the required points not just a diagonal
@@ -1507,6 +1575,15 @@ def _getStartingPnt_(
     # Do the Akaze detect for all the test points and get back the parameter
     # vector
     adPoints = _akazeDetect_(adPoints, adActive, F, G)
+    
+
+    valid = adActive
+    akePts = np.column_stack((
+        adPoints[..., CompID.XCoordID][valid],
+        adPoints[..., CompID.YCoordID][valid],
+    ))  # (N, 2) as (x, y)
+
+    
 
     # Store the parameters with the CZNSSD value in the shapeFnCoeff matrix
     xcoord, ycoord = CompID.XCoordID, CompID.YCoordID
@@ -1554,7 +1631,7 @@ def _getStartingPnt_(
     # Update the original data structure - remember adPoints was a copy due to fancy
     # indexing
     subSetPnts[np.ix_(yPnts, xPnts)] = adPoints
-
+    print("CZNSSD:", adPoints[:, :, CompID.CZNSSDID])
     # We can actually setup a mask to search as we do for the getNextPoint operation,
     # however it seems faster to just directly search for the minimum value and it is
     # only done once
@@ -1567,7 +1644,7 @@ def _getStartingPnt_(
     else:
         startIdx = np.unravel_index(np.argmin(masked_cznssd), masked_cznssd.shape)
 
-    return startIdx, subSetPnts
+    return startIdx, subSetPnts, akePts
 
 
 # --------------------------------------------------------------------------------------------

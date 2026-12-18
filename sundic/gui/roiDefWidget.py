@@ -44,6 +44,7 @@ class ROIDefUI(QWidget):
     # ------------------------------------------------------------------------------
     # Initialize the image selection UI
     def __init__(self, parent):
+        
 
         super().__init__(parent)
 
@@ -56,7 +57,6 @@ class ROIDefUI(QWidget):
         verticalLayout = QVBoxLayout(self)
         verticalLayout.setContentsMargins(20, 20, 20, 20)
         horizontalLayout = QHBoxLayout()
-
         verticalLayout.addLayout(horizontalLayout)
 
         gridLayout = QGridLayout()
@@ -129,6 +129,51 @@ class ROIDefUI(QWidget):
 
         self.maskBrowseBut = QPushButton("Browse...", self)
         gridLayout.addWidget(self.maskBrowseBut, 3, 3, 1, 1)
+         
+        
+        # ---------------- Determining the area for seed points ----------------
+
+        # Checkbox for when you want to choose an area for seed points
+        self.useSeedAreaCheck = QCheckBox("Use custom seed search area", self)
+        self.useSeedAreaCheck.setToolTip(
+            "Define a specific rectangular area within the ROI where seed points\n"
+            "will be searched. If unchecked, seeds are searched across the whole ROI."
+        )
+        gridLayout.addWidget(self.useSeedAreaCheck, 4, 0, 1, 2)
+
+        self.seedDrawBut = QPushButton("Select Seed Area", self)
+        self.seedDrawBut.setCheckable(True)
+        self.seedDrawBut.setToolTip(
+            "Check this button, then drag on the image to select the seed search area."
+        )
+        gridLayout.addWidget(self.seedDrawBut, 4, 2, 1, 2)
+
+        self.seedXLabel = QLabel("Seed Area Top Left x:")
+        gridLayout.addWidget(self.seedXLabel, 5, 0, 1, 1)
+        self.seedXIn = QLineEdit(self)
+        self.seedXIn.setValidator(ClampingIntValidator())
+        gridLayout.addWidget(self.seedXIn, 5, 1, 1, 1)
+
+        self.seedYLabel = QLabel("Seed Area Top Left y:")
+        gridLayout.addWidget(self.seedYLabel, 6, 0, 1, 1)
+        self.seedYIn = QLineEdit(self)
+        self.seedYIn.setValidator(ClampingIntValidator())
+        gridLayout.addWidget(self.seedYIn, 6, 1, 1, 1)
+
+        self.seedWLabel = QLabel("Seed Area Width:")
+        gridLayout.addWidget(self.seedWLabel, 5, 2, 1, 1)
+        self.seedWIn = QLineEdit(self)
+        self.seedWIn.setValidator(ClampingIntValidator())
+        gridLayout.addWidget(self.seedWIn, 5, 3, 1, 1)
+
+        self.seedHLabel = QLabel("Seed Area Height:")
+        gridLayout.addWidget(self.seedHLabel, 6, 2, 1, 1)
+        self.seedHIn = QLineEdit(self)
+        self.seedHIn.setValidator(ClampingIntValidator())
+        gridLayout.addWidget(self.seedHIn, 6, 3, 1, 1)
+
+        
+
 
         verticalLayout.addLayout(gridLayout)
 
@@ -145,6 +190,8 @@ class ROIDefUI(QWidget):
 Left Click+Shift+Drag to pan the image.
 Use the mouse wheel to zoom in and out.
 Red rectangle shows the selected ROI.
+Press "Select Seed Area" and then Left Click+Drag to select the seed search area.
+Blue dashed rectangle shows the selected seed search area.
 Green points show the active subset 
 centers defined by the mask (if enabled).""")
         verticalLayout.addWidget(self.roiViewer)
@@ -156,9 +203,11 @@ centers defined by the mask (if enabled).""")
         )
         verticalLayout.addWidget(self.labelCoords)
 
+
         # Add connections here
         self.roiViewer.coordinatesChanged.connect(self.handleCoords)
         self.roiViewer.rectDrawn.connect(self.saveRect)
+        self.roiViewer.seedRectDrawn.connect(self.saveSeedRect)
 
         self.xIn.editingFinished.connect(self.enterManualROI)
         self.yIn.editingFinished.connect(self.enterManualROI)
@@ -173,6 +222,77 @@ centers defined by the mask (if enabled).""")
         self.maskFileIn.editingFinished.connect(self.changedMask)
         self.toggleMaskControls(False)
 
+
+
+
+        self.useSeedAreaCheck.toggled.connect(self.toggleSeedAreaControls)
+        self.seedDrawBut.toggled.connect(self.toggleSeedDrawMode)
+        self.seedXIn.editingFinished.connect(self.changedSeedArea)
+        self.seedYIn.editingFinished.connect(self.changedSeedArea)
+        self.seedWIn.editingFinished.connect(self.changedSeedArea)
+        self.seedHIn.editingFinished.connect(self.changedSeedArea)
+
+        self.toggleSeedAreaControls(False)  
+
+
+    def toggleSeedAreaControls(self, checked):
+        """Turns on/off the field of seed area input"""
+        self.seedDrawBut.setEnabled(checked)
+        self.seedXIn.setEnabled(checked)
+        self.seedYIn.setEnabled(checked)
+        self.seedWIn.setEnabled(checked)
+        self.seedHIn.setEnabled(checked)
+        self.seedXLabel.setEnabled(checked)
+        self.seedYLabel.setEnabled(checked)
+        self.seedWLabel.setEnabled(checked)
+        self.seedHLabel.setEnabled(checked)
+        if not checked:
+            self.seedDrawBut.setChecked(False)
+            self.roiViewer.setDrawTarget("roi")
+            self.roiViewer.clearSeedRect()
+            # Clear the field if disabled
+            self.seedXIn.clear()
+            self.seedYIn.clear()
+            self.seedWIn.clear()
+            self.seedHIn.clear()
+
+    # ------------------------------------------------------------------------------
+    def toggleSeedDrawMode(self, active):
+        """Switch left-click dragging between ROI and seed-area selection."""
+        if active and self.useSeedAreaCheck.isChecked():
+            self.roiViewer.setDrawTarget("seed")
+        else:
+            self.roiViewer.setDrawTarget("roi")
+
+    # ------------------------------------------------------------------------------
+    def updateSeedRectFromFields(self):
+        """Draw the seed area rectangle from the current field values."""
+        if not self.useSeedAreaCheck.isChecked():
+            self.roiViewer.clearSeedRect()
+            return
+
+        try:
+            sx = int(self.seedXIn.text())
+            sy = int(self.seedYIn.text())
+            sw = int(self.seedWIn.text())
+            sh = int(self.seedHIn.text())
+        except ValueError:
+            self.roiViewer.clearSeedRect()
+            return
+
+        self.roiViewer.setSeedRect(sx, sy, sw, sh)
+
+    # ------------------------------------------------------------------------------
+    def changedSeedArea(self):
+        """Saves the changes in the seed area in the settings"""
+        if self._loadingData:
+            return
+        self.getData(self.parent.settings)
+        self.updateSeedRectFromFields()
+        self.parent.savedFlag = False
+        self.parent.updateWindowTitle()
+        self.updateMaskPreview()
+
     # ------------------------------------------------------------------------------
     # Function that is called to get data from this widget and store it in the settings object
     def getData(self, settings):
@@ -185,12 +305,25 @@ centers defined by the mask (if enabled).""")
             settings.MaskFile = self.maskFileIn.text().strip()
         else:
             settings.MaskFile = ""
+        if self.useSeedAreaCheck.isChecked():
+            try:
+                sx = int(self.seedXIn.text())
+                sy = int(self.seedYIn.text())
+                sw = int(self.seedWIn.text())
+                sh = int(self.seedHIn.text())
+                settings.SeedArea = [sx, sy, sw, sh]
+                print('this is ROIDefUI.getData: SeedArea =', settings.SeedArea)
+            except ValueError:
+                settings.SeedArea = None
+        else:
+            settings.SeedArea = None
 
     # ------------------------------------------------------------------------------
     # Function that is called to set the data for this object
     def setData(self, settings):
         self._loadingData = True
         try:
+            self.seedDrawBut.setChecked(False)
             # Get the ROI definition
             xPos, yPos, width, height = settings.ROI
             self.xIn.setText(str(xPos))
@@ -245,6 +378,19 @@ centers defined by the mask (if enabled).""")
                 # Handle expected errors from file access, indexing, image loading/conversion
                 QMessageBox.critical(self, "Error", f"Error setting ROI data: {e!s}")
                 self.roiViewer.setPhoto(QPixmap())
+            try:
+                seedArea = getattr(settings, 'SeedArea', None)
+                if seedArea is not None:
+                    self.useSeedAreaCheck.setChecked(True)
+                    self.seedXIn.setText(str(seedArea[0]))
+                    self.seedYIn.setText(str(seedArea[1]))
+                    self.seedWIn.setText(str(seedArea[2]))
+                    self.seedHIn.setText(str(seedArea[3]))
+                else:
+                    self.useSeedAreaCheck.setChecked(False)
+                self.updateSeedRectFromFields()
+            except Exception as e:
+                QMessageBox.critical(self, "Error", f"Error setting seed area data: {e!s}")
         finally:
             self._loadingData = False
 
@@ -271,6 +417,19 @@ centers defined by the mask (if enabled).""")
         self.parent.updateWindowTitle()
 
         self.updateMaskPreview()
+
+    # ------------------------------------------------------------------------------
+    def saveSeedRect(self, x, y, width, height):
+        """Save the seed area rectangle drawn on the image."""
+        self.seedXIn.setText(str(int(x)))
+        self.seedYIn.setText(str(int(y)))
+        self.seedWIn.setText(str(int(width)))
+        self.seedHIn.setText(str(int(height)))
+        self.roiViewer.setSeedRect(int(x), int(y), int(width), int(height))
+
+        # Return to normal ROI selection after one seed-area pick.
+        self.seedDrawBut.setChecked(False)
+        self.changedSeedArea()
 
     # ------------------------------------------------------------------------------
     # Function that is called when the user changes the ROI definition manually
@@ -427,6 +586,7 @@ class PhotoViewer(QGraphicsView):
 
     coordinatesChanged = pyqtSignal(QPointF)
     rectDrawn = pyqtSignal(float, float, float, float)
+    seedRectDrawn = pyqtSignal(float, float, float, float)
     SCALE_FACTOR = 1.25
 
     # ------------------------------------------------------------------------------
@@ -441,6 +601,8 @@ class PhotoViewer(QGraphicsView):
         self._startPoint = None
         self._previewRect = None
         self._finalRect = None
+        self._seedRect = None
+        self._drawTarget = "roi"
         self.currentScale = 1.0
 
         self._maskPreviewItems = []
@@ -500,6 +662,7 @@ class PhotoViewer(QGraphicsView):
             self.scene.removeItem(self._finalRect)
             self._finalRect = None
 
+        self.clearSeedRect()
         self.clearMaskPreview()
         self.resetView()
         self.viewport().update()
@@ -597,8 +760,12 @@ class PhotoViewer(QGraphicsView):
             if rect.isNull():
                 rect = QRectF(0, 0, 1, 1)
 
-            pen = QPen(Qt.GlobalColor.red, 2)
-            brush = QBrush(QColor(255, 0, 0, 80))
+            if self._drawTarget == "seed":
+                pen = QPen(Qt.GlobalColor.blue, 2)
+                brush = QBrush(QColor(0, 0, 255, 60))
+            else:
+                pen = QPen(Qt.GlobalColor.red, 2)
+                brush = QBrush(QColor(255, 0, 0, 80))
             self._previewRect = QGraphicsRectItem(rect)
             self._previewRect.setPen(pen)
             self._previewRect.setBrush(brush)
@@ -634,24 +801,29 @@ class PhotoViewer(QGraphicsView):
                 self.scene.removeItem(self._previewRect)
                 self._previewRect = None
 
-            if self._finalRect:
-                self.scene.removeItem(self._finalRect)
-                self._finalRect = None
-
-            pen = QPen(Qt.GlobalColor.red, 3)
-            brush = QBrush(QColor(255, 0, 0, 80))
-
             # Adjust the rectangle to be within image bounds
             rect = rect.intersected(self.photo.boundingRect())
             if rect.isNull():
                 rect = QRectF(0, 0, 1, 1)
 
-            self.rectDrawn.emit(rect.x(), rect.y(), rect.width(), rect.height())
+            if self._drawTarget == "seed":
+                self.seedRectDrawn.emit(
+                    rect.x(), rect.y(), rect.width(), rect.height()
+                )
+            else:
+                if self._finalRect:
+                    self.scene.removeItem(self._finalRect)
+                    self._finalRect = None
 
-            self._finalRect = QGraphicsRectItem(rect)
-            self._finalRect.setPen(pen)
-            self._finalRect.setBrush(brush)
-            self.scene.addItem(self._finalRect)
+                pen = QPen(Qt.GlobalColor.red, 3)
+                brush = QBrush(QColor(255, 0, 0, 80))
+
+                self.rectDrawn.emit(rect.x(), rect.y(), rect.width(), rect.height())
+
+                self._finalRect = QGraphicsRectItem(rect)
+                self._finalRect.setPen(pen)
+                self._finalRect.setBrush(brush)
+                self.scene.addItem(self._finalRect)
 
             self._drawing = False
 
@@ -685,6 +857,38 @@ class PhotoViewer(QGraphicsView):
     def leaveEvent(self, event):
         self.coordinatesChanged.emit(QPointF())
         super().leaveEvent(event)
+
+    # ------------------------------------------------------------------------------
+    # Function to choose whether a left-click drag selects the ROI or the seed area
+    def setDrawTarget(self, target):
+        self._drawTarget = "seed" if target == "seed" else "roi"
+
+    # ------------------------------------------------------------------------------
+    # Function to draw the seed search area rectangle
+    def setSeedRect(self, x, y, width, height):
+        self.clearSeedRect()
+        if width <= 0 or height <= 0:
+            return
+
+        rect = QRectF(x, y, width, height).intersected(self.photo.boundingRect())
+        if rect.isNull():
+            return
+
+        pen = QPen(Qt.GlobalColor.blue, 3, Qt.PenStyle.DashLine)
+        brush = QBrush(QColor(0, 0, 255, 40))
+
+        self._seedRect = QGraphicsRectItem(rect)
+        self._seedRect.setPen(pen)
+        self._seedRect.setBrush(brush)
+        self._seedRect.setZValue(2)
+        self.scene.addItem(self._seedRect)
+
+    # ------------------------------------------------------------------------------
+    # Function to remove the seed search area rectangle
+    def clearSeedRect(self):
+        if self._seedRect:
+            self.scene.removeItem(self._seedRect)
+            self._seedRect = None
 
     # ------------------------------------------------------------------------------
     # Function to set the rectangle on the image based on ROI definition
