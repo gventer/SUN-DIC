@@ -1159,6 +1159,155 @@ def _icOptimization_(settings, subSetPnts, activeSubsets, imgSet, resultsFile, i
         if nextPnt is None:
             break
 
+    # Retry failed points using a local mean displacement from successful points.
+    failed_mask = activeSubsets & (
+        ~np.isfinite(subSetPnts[:, :, CompID.CZNSSDID])
+        | (subSetPnts[:, :, CompID.CZNSSDID] >= IntConst.CNZSSD_MAX)
+        | ~np.isfinite(subSetPnts[:, :, CompID.XDispID])
+        | ~np.isfinite(subSetPnts[:, :, CompID.YDispID])
+    )
+    initial_failed = list(zip(*np.where(failed_mask)))
+    if initial_failed and settings.DebugLevel > 0:
+        print(f"\nRetrying {len(initial_failed)} failed subsets with local mean displacement:")
+
+    nRetried = 0
+    nRetrySucceeded = 0
+    nRows, nCols = activeSubsets.shape
+    for iRow, iCol in initial_failed:
+        chosen = None
+        fallback = None
+        max_window = max(nRows, nCols)
+        for window_size in range(4, max_window + 1):
+            half_low = window_size // 2
+            half_high = window_size - half_low
+            r0, r1 = max(0, iRow - half_low), min(nRows, iRow + half_high)
+            c0, c1 = max(0, iCol - half_low), min(nCols, iCol + half_high)
+            local_active = activeSubsets[r0:r1, c0:c1]
+            local_success = (
+                local_active
+                & np.isfinite(subSetPnts[r0:r1, c0:c1, CompID.CZNSSDID])
+                & (subSetPnts[r0:r1, c0:c1, CompID.CZNSSDID] < IntConst.CNZSSD_MAX)
+                & np.isfinite(subSetPnts[r0:r1, c0:c1, CompID.XDispID])
+                & np.isfinite(subSetPnts[r0:r1, c0:c1, CompID.YDispID])
+            )
+            nLocalActive = np.count_nonzero(local_active)
+            nLocalSuccess = np.count_nonzero(local_success)
+            if nLocalSuccess:
+                local_points = subSetPnts[r0:r1, c0:c1][local_success]
+                fallback = (
+                    float(np.mean(local_points[:, CompID.XDispID])),
+                    float(np.mean(local_points[:, CompID.YDispID])),
+                    window_size,
+                    nLocalSuccess,
+                    nLocalActive,
+                )
+            if nLocalActive and nLocalSuccess / nLocalActive >= 0.875:
+                chosen = fallback
+                break
+
+        if chosen is None:
+            chosen = fallback
+        if chosen is None:
+            if settings.DebugLevel > 0:
+                print(f"  subset ({iRow},{iCol}): no successful point in any neighborhood")
+            continue
+
+        dx0, dy0, window_size, nLocalSuccess, nLocalActive = chosen
+        subSetSize = int(subSetPnts[iRow, iCol, CompID.SSSizeID])
+        shapeFn = int(subSetPnts[iRow, iCol, CompID.ShapeFnID])
+        x0 = int(subSetPnts[iRow, iCol, CompID.XCoordID])
+        y0 = int(subSetPnts[iRow, iCol, CompID.YCoordID])
+        _, xsi, eta = _relativeCoords_(subSetSize, _relativeCoords_cache)
+        f, f_mean, f_tilde, dfdx, dfdy = _referenceSubSetInfo_(
+            F, delF, x0, y0, subSetSize, subSetIndices=None
+        )
+        if not np.isfinite(f_mean) or not np.isfinite(f_tilde) or f_tilde == 0:
+            continue
+        H, J = _getHessianInfo_(dfdx, dfdy, xsi, eta, subSetSize, shapeFn, isNormalized)
+        coeffs = subSetPnts[iRow, iCol, CompID.XDispID :]
+        coeffs[:] = 0.0
+        coeffs[0] = dx0
+        coeffs[6] = dy0
+        deltaP = np.zeros_like(coeffs)
+        converged = False
+        lam = None
+        cznssd_0 = None
+        for retry_iter in range(settings.MaxIterations):
+            xsi_d, eta_d = _relativeDeformedCoords_(coeffs, xsi, eta, shapeFn)
+            g, g_mean, g_tilde = _deformedSubSetInfo_(GInter, x0, y0, xsi_d, eta_d)
+            cznssd = _calcCZNSSD_(nBGCutOff, f, f_mean, f_tilde, g, g_mean, g_tilde)
+            subSetPnts[iRow, iCol, CompID.CZNSSDID] = cznssd
+            if cznssd >= IntConst.CNZSSD_MAX:
+                break
+            if retry_iter > 0 and _isConverged_(
+                settings.ConvergenceThreshold, settings.NZCCThreshold, deltaP, cznssd
+            ):
+                converged = True
+                break
+            res = f - f_mean - (f_tilde / g_tilde) * (g - g_mean)
+            b = -np.dot(J.T, res)
+            if isICGN:
+                delta = np.squeeze(np.linalg.solve(H, b))
+                deltaP = np.zeros_like(coeffs)
+                if shapeFn == ShapeFN.AFFINE:
+                    deltaP[0:3] = delta[0:3]
+                    deltaP[6:9] = delta[3:]
+                else:
+                    deltaP[0:12] = delta[:]
+                coeffs[:] = _modelCoeffUpdate_(coeffs, deltaP, shapeFn)
+            else:
+                if isICLM:
+                    f, f_mean, f_tilde, _, _ = _referenceSubSetInfo_(
+                        F, None, x0, y0, subSetSize, subSetIndices=None
+                    )
+                if retry_iter == 0:
+                    cznssd_0 = IntConst.ICLM_CZNSSD_0
+                    lam = IntConst.ICLM_LAMBDA_0 ** (cznssd / IntConst.ICLM_CZNSSD_0) - 1.0
+                delta = np.squeeze(np.linalg.solve(H + lam * np.identity(H.shape[0]), b))
+                K = 0.5 * (subSetSize - 1)
+                scales = ([1.0, 1.0 / K, 1.0 / K, 1.0, 1.0 / K, 1.0 / K]
+                          if shapeFn == ShapeFN.AFFINE else
+                          [1.0, 1.0 / K, 1.0 / K, 1.0 / K**2, 1.0 / K**2, 1.0 / K**2,
+                           1.0, 1.0 / K, 1.0 / K, 1.0 / K**2, 1.0 / K**2, 1.0 / K**2])
+                delta = np.diag(scales) @ delta
+                deltaP = np.zeros_like(coeffs)
+                if shapeFn == ShapeFN.AFFINE:
+                    deltaP[0:3] = delta[0:3]
+                    deltaP[6:9] = delta[3:]
+                else:
+                    deltaP[0:12] = delta[:]
+                if cznssd < cznssd_0:
+                    lam *= 0.1
+                    coeffs[:] = _modelCoeffUpdate_(coeffs, deltaP, shapeFn)
+                    cznssd_0 = cznssd
+                else:
+                    lam *= 10.0
+            if retry_iter == settings.MaxIterations - 1:
+                converged = _isConverged_(
+                    settings.ConvergenceThreshold, settings.NZCCThreshold, deltaP, cznssd
+                )
+
+        if converged:
+            nRetrySucceeded += 1
+        else:
+            # Keep the local-mean displacement as a fallback estimate. The
+            # maximum CZNSSD still marks the subset as not correlation-validated.
+            coeffs[:] = 0.0
+            coeffs[0] = dx0
+            coeffs[6] = dy0
+            subSetPnts[iRow, iCol, CompID.CZNSSDID] = IntConst.CNZSSD_MAX
+        nRetried += 1
+        if settings.DebugLevel > 0:
+            state = "recovered" if converged else "still failed"
+            print(
+                f"  subset ({iRow},{iCol}): {state}; window={window_size}x{window_size}, "
+                f"neighbors={nLocalSuccess}/{nLocalActive}, init dx={dx0:.4f}, dy={dy0:.4f}"
+            )
+
+    if settings.DebugLevel > 0 and initial_failed:
+        print(f"  Retry summary: attempted={nRetried}, recovered={nRetrySucceeded}, "
+              f"remaining_failed={len(initial_failed) - nRetrySucceeded}")
+
     return subSetPnts
 
 
