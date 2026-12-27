@@ -1175,13 +1175,13 @@ def _icOptimization_(settings, subSetPnts, activeSubsets, imgSet, resultsFile, i
     nRows, nCols = activeSubsets.shape
     for iRow, iCol in initial_failed:
         chosen = None
-        fallback = None
-        max_window = max(nRows, nCols)
-        for window_size in range(4, max_window + 1):
-            half_low = window_size // 2
-            half_high = window_size - half_low
-            r0, r1 = max(0, iRow - half_low), min(nRows, iRow + half_high)
-            c0, c1 = max(0, iCol - half_low), min(nCols, iCol + half_high)
+        # Start at 11x11. Keep lowering the required success fraction from
+        # 7/8 to 1/8. Expand only if the current window has no successful points.
+        for window_size in range(11, max(nRows, nCols) + 1):
+            left = (window_size - 1) // 2
+            right = window_size // 2
+            r0, r1 = max(0, iRow - left), min(nRows, iRow + right + 1)
+            c0, c1 = max(0, iCol - left), min(nCols, iCol + right + 1)
             local_active = activeSubsets[r0:r1, c0:c1]
             local_success = (
                 local_active
@@ -1192,21 +1192,27 @@ def _icOptimization_(settings, subSetPnts, activeSubsets, imgSet, resultsFile, i
             )
             nLocalActive = np.count_nonzero(local_active)
             nLocalSuccess = np.count_nonzero(local_success)
-            if nLocalSuccess:
-                local_points = subSetPnts[r0:r1, c0:c1][local_success]
-                fallback = (
-                    float(np.mean(local_points[:, CompID.XDispID])),
-                    float(np.mean(local_points[:, CompID.YDispID])),
-                    window_size,
-                    nLocalSuccess,
-                    nLocalActive,
-                )
-            if nLocalActive and nLocalSuccess / nLocalActive >= 0.875:
-                chosen = fallback
-                break
+            if nLocalSuccess == 0:
+                continue
 
-        if chosen is None:
-            chosen = fallback
+            local_points = subSetPnts[r0:r1, c0:c1][local_success]
+            local_mean = (
+                float(np.mean(local_points[:, CompID.XDispID])),
+                float(np.mean(local_points[:, CompID.YDispID])),
+                window_size,
+                nLocalSuccess,
+                nLocalActive,
+            )
+            local_ratio = nLocalSuccess / nLocalActive if nLocalActive else 0.0
+            # Retain the threshold ladder. If no eighth-step threshold is met,
+            # the local mean still serves as the requested last-resort estimate.
+            for required_eighths in range(7, 0, -1):
+                if local_ratio >= required_eighths / 8.0:
+                    chosen = local_mean
+                    break
+            if chosen is None:
+                chosen = local_mean
+            break
         if chosen is None:
             if settings.DebugLevel > 0:
                 print(f"  subset ({iRow},{iCol}): no successful point in any neighborhood")
